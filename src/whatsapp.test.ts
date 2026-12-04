@@ -1,6 +1,7 @@
 import { assertEquals, assertRejects } from "@std/assert";
 import { decodeBase64 } from "@std/encoding";
 import {
+  injectHttpFetch,
   lastEvent,
   reply,
   replyImage,
@@ -1049,4 +1050,109 @@ Deno.test("whatsappForBusinessInjectDepsAndRun normalizes incoming contacts mess
       phone: "+972500000001",
     },
   });
+});
+
+Deno.test("extractButtonsTag extracts href/url attributes, encodes non-ASCII URLs, and ignores unsafe protocols", () => {
+  const hebrewCta = extractButtonsTag(
+    'החיבור יצא לדרך.\n<button href="https://wa.me/972500000000?text=היי דנה&amp;src=intro">שלח הודעה לדנה</button>',
+  );
+  assertEquals(hebrewCta, {
+    buttons: [
+      {
+        id: "btn_0_שלח הודעה לדנה",
+        title: "שלח הודעה לדנה",
+        url:
+          "https://wa.me/972500000000?text=%D7%94%D7%99%D7%99%20%D7%93%D7%A0%D7%94&src=intro",
+      },
+    ],
+    remainingText: "החיבור יצא לדרך.",
+  });
+
+  const unsafe = extractButtonsTag(
+    'Click:\n<button href="javascript:alert(1)">Bad</button>',
+  );
+  assertEquals(unsafe, {
+    buttons: [{ id: "btn_0_Bad", title: "Bad" }],
+    remainingText: "Click:",
+  });
+});
+
+Deno.test("formatButtonsFallback includes URLs for URL buttons while preserving bracket format for reply buttons", () => {
+  assertEquals(
+    formatButtonsFallback("Intro ready.", [
+      {
+        id: "btn_0",
+        title: "Message Maya",
+        url: "https://wa.me/14155550194?text=Hi%20Maya",
+      },
+    ]),
+    "Intro ready.\n\nMessage Maya - https://wa.me/14155550194?text=Hi%20Maya",
+  );
+});
+
+Deno.test("sendWhatsappInteractiveButtons sends native cta_url payload for a single URL button and falls back for multiple URL buttons", async () => {
+  const calls: { url: string; body: Record<string, unknown> }[] = [];
+  const fakeFetch: typeof fetch = (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    calls.push({
+      url: input.toString(),
+      body: JSON.parse(init?.body as string),
+    });
+    return Promise.resolve(okMessageResponse(`cta-msg-${calls.length}`));
+  };
+
+  await injectHttpFetch(() => fakeFetch)(async () => {
+    const id = await sendWhatsappInteractiveButtons("token", "from-id")("111")(
+      "<b>Maya Levy</b> — Seed investor.",
+      [
+        {
+          id: "cta_0",
+          title: "Message Maya on WhatsApp now",
+          url: "https://wa.me/14155550194?text=Hi%20Maya",
+        },
+      ],
+    );
+    assertEquals(id, "cta-msg-1");
+    assertEquals(calls.length, 1);
+    assertEquals(calls[0].body, {
+      recipient_type: "individual",
+      type: "interactive",
+      messaging_product: "whatsapp",
+      to: "111",
+      interactive: {
+        type: "cta_url",
+        body: { text: "*Maya Levy* — Seed investor." },
+        action: {
+          name: "cta_url",
+          parameters: {
+            display_text: "Message Maya on…",
+            url: "https://wa.me/14155550194?text=Hi%20Maya",
+          },
+        },
+      },
+    });
+
+    // Multiple URL buttons cannot be sent in a single Meta cta_url message -> text fallback with links
+    const fallbackId = await sendWhatsappInteractiveButtons("token", "from-id")(
+      "111",
+    )("Pick a link:", [
+      { id: "u1", title: "WhatsApp", url: "https://wa.me/14155550194" },
+      { id: "u2", title: "Site", url: "https://example.com" },
+    ]);
+    assertEquals(fallbackId, "cta-msg-2");
+    assertEquals(calls.length, 2);
+    assertEquals(calls[1].body, {
+      recipient_type: "individual",
+      type: "text",
+      messaging_product: "whatsapp",
+      to: "111",
+      text: {
+        preview_url: true,
+        body:
+          "Pick a link:\n\nWhatsApp - https://wa.me/14155550194\nSite - https://example.com/",
+      },
+    });
+  })();
 });

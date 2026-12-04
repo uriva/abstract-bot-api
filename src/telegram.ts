@@ -270,7 +270,18 @@ export const sendTelegramButtons = (token: string) =>
   buttons: InteractiveButton[],
 ): Promise<string> => {
   const normalized = telegramMessageText(text);
-  const keyboard = [buttons.map((b) => ({ text: b.title }))];
+  const allUrlButtons = buttons.every((b) => Boolean(b.url));
+  const replyMarkup = allUrlButtons
+    ? {
+      inline_keyboard: [
+        buttons.map((b) => ({ text: b.title, url: b.url! })),
+      ],
+    }
+    : {
+      keyboard: [buttons.map((b) => ({ text: b.title }))],
+      one_time_keyboard: true,
+      resize_keyboard: true,
+    };
   return pipe(
     retry(
       2,
@@ -284,11 +295,7 @@ export const sendTelegramButtons = (token: string) =>
             text: text || "Please select an option:",
             disable_web_page_preview: true,
             parse_mode: "HTML" as ParseMode,
-            reply_markup: {
-              keyboard,
-              one_time_keyboard: true,
-              resize_keyboard: true,
-            },
+            reply_markup: replyMarkup,
           }),
         }).then((r) => r.json()),
     ),

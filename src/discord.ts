@@ -293,12 +293,21 @@ async (
   );
   const components = chunkButtonsIntoRows(buttons.slice(0, 25)).map((row) => ({
     type: 1,
-    components: row.map((b, idx) => ({
-      type: 2,
-      style: 2,
-      label: b.title.slice(0, 80) || `Option ${idx + 1}`,
-      custom_id: (b.id || b.title).slice(0, 100) || `btn_${idx}`,
-    })),
+    components: row.map((b, idx) =>
+      b.url
+        ? {
+          type: 2,
+          style: 5,
+          label: b.title.slice(0, 80) || `Open ${idx + 1}`,
+          url: b.url,
+        }
+        : {
+          type: 2,
+          style: 2,
+          label: b.title.slice(0, 80) || `Option ${idx + 1}`,
+          custom_id: (b.id || b.title).slice(0, 100) || `btn_${idx}`,
+        }
+    ),
   }));
   return await postDiscordChannelMessage(botToken, channelId, {
     content: finalText,

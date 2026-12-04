@@ -315,6 +315,15 @@ const extractAttr = (attrs: string, name: string): string => {
   return match?.[1] ?? match?.[2] ?? "";
 };
 
+export const sanitizeButtonUrl = (raw: string): string | undefined => {
+  const decoded = decodeHtmlEntities(raw).trim();
+  if (!decoded || !URL.canParse(decoded)) return undefined;
+  const parsed = new URL(decoded);
+  return parsed.protocol === "http:" || parsed.protocol === "https:"
+    ? parsed.href
+    : undefined;
+};
+
 export const extractButtonsTag = (
   text: string,
 ): { buttons: InteractiveButton[]; remainingText: string } | null => {
@@ -326,11 +335,13 @@ export const extractButtonsTag = (
     const inner = match[3];
     const rawId = extractAttr(attrs, "id");
     const rawTitle = inner !== undefined ? inner : extractAttr(attrs, "title");
+    const rawUrl = extractAttr(attrs, "href") || extractAttr(attrs, "url");
+    const url = rawUrl ? sanitizeButtonUrl(rawUrl) : undefined;
     const title = cleanHtmlText(rawTitle);
     const cleanId = truncate(256)(
       rawId ? cleanHtmlText(rawId) : `btn_${index}_${title}`,
     );
-    return { id: cleanId, title };
+    return url ? { id: cleanId, title, url } : { id: cleanId, title };
   }).filter(({ title }) => Boolean(title));
   if (empty(buttons)) return null;
   const remainingText = text
@@ -344,7 +355,11 @@ export const formatButtonsFallback = (
   text: string,
   buttons: InteractiveButton[],
 ): string => {
-  const buttonList = buttons.map(({ title }) => `[${title}]`).join("  ");
+  const hasUrl = buttons.some(({ url }) => Boolean(url));
+  const buttonList = hasUrl
+    ? buttons.map(({ title, url }) => url ? `${title} - ${url}` : `[${title}]`)
+      .join("\n")
+    : buttons.map(({ title }) => `[${title}]`).join("  ");
   return text ? `${text}\n\n${buttonList}` : buttonList;
 };
 
@@ -464,12 +479,60 @@ export const sendWhatsappInteractiveButtons =
         const id = truncate(256)(
           b.id ? cleanHtmlText(b.id) : `btn_${idx}_${title}`,
         );
-        return { id, title };
+        const url = b.url ? sanitizeButtonUrl(b.url) : undefined;
+        return url ? { id, title, url } : { id, title };
       },
     ).filter(({ title }) => Boolean(title));
 
     if (empty(decodedButtons)) {
       return sendWhatsappMessage(accessToken, fromNumberId)(to)(text);
+    }
+
+    const hasAnyUrl = decodedButtons.some(({ url }) => Boolean(url));
+    if (hasAnyUrl) {
+      if (decodedButtons.length !== 1 || !decodedButtons[0].url) {
+        return sendWhatsappMessage(accessToken, fromNumberId)(to)(
+          formatButtonsFallback(text, decodedButtons),
+        );
+      }
+      const ctaButton = decodedButtons[0];
+      const defaultCtaBodyText = "Open link:";
+      const bodyText = convertToWhatsAppFormat(
+        text.trim() || defaultCtaBodyText,
+      );
+      const chunks = splitWhatsappText(
+        bodyText,
+        maxWhatsappInteractiveTextLength,
+      );
+      for (const chunk of chunks.slice(0, -1)) {
+        await postGraphTextMessage(accessToken, fromNumberId, to, chunk);
+      }
+      const finalChunk = (
+        (chunks[chunks.length - 1] ?? "").trim() || defaultCtaBodyText
+      ).slice(0, maxWhatsappInteractiveTextLength);
+      const displayText = fitWhatsappButtonTitle(
+        ctaButton.title,
+        maxWhatsappButtonTitleLength,
+      );
+      const response = await postGraphMessage(accessToken, fromNumberId, {
+        recipient_type: "individual",
+        type: "interactive",
+        messaging_product: "whatsapp",
+        to,
+        interactive: {
+          type: "cta_url",
+          body: { text: finalChunk },
+          action: {
+            name: "cta_url",
+            parameters: {
+              display_text: displayText,
+              url: ctaButton.url,
+            },
+          },
+        },
+      });
+      const { messages }: SentMessageResponse = await response.json();
+      return messages[0].id;
     }
 
     if (decodedButtons.length > 3) {

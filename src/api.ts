@@ -209,7 +209,7 @@ async (...xs: Parameters<F>) => {
   }
 };
 
-export type InteractiveButton = { id: string; title: string };
+export type InteractiveButton = { id: string; title: string; url?: string };
 
 export type MediaAttachment =
   | { kind: "inline"; mimeType: string; dataBase64: string; caption?: string }
