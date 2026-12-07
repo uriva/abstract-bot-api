@@ -21,6 +21,7 @@ type Medium =
   | "discord"
   | "email"
   | "whatsapp"
+  | "whatsapp-agent"
   | "facebook-messenger"
   | "green-api"
   | "slack"
