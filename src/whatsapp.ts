@@ -162,26 +162,25 @@ type SentMessageResponse = {
 // https://developers.facebook.com/docs/whatsapp/cloud-api/support/error-codes
 export const transientMetaErrorCode = 131000;
 
+const transientMetaCodePattern = new RegExp(
+  `"code"\\s*:\\s*${transientMetaErrorCode}\\b`,
+);
+
 export const isTransientMetaError = (status: number, body: string): boolean =>
-  status >= 500 || body.includes(`"code":${transientMetaErrorCode}`);
+  status >= 500 || transientMetaCodePattern.test(body);
 
 class TransientMetaError extends Error {}
 
-const graphMessagesUrl = (fromNumberId: string) =>
-  `https://graph.facebook.com/${apiVersion}/${fromNumberId}/messages`;
+const graphUrl = (fromNumberId: string, endpoint: string) =>
+  `https://graph.facebook.com/${apiVersion}/${fromNumberId}/${endpoint}`;
 
-const postGraphMessage = conditionalRetry(
+const fetchGraphWithRetry = conditionalRetry(
   (e: unknown) => e instanceof TransientMetaError,
 )(1000, 3, async (
-  accessToken: string,
-  fromNumberId: string,
-  payload: Record<string, unknown>,
+  url: string,
+  buildInit: () => RequestInit,
 ): Promise<Response> => {
-  const response = await httpFetch(graphMessagesUrl(fromNumberId), {
-    method: "POST",
-    body: JSON.stringify(payload),
-    headers: makeHeaders(accessToken),
-  });
+  const response = await httpFetch(url, buildInit());
   if (response.ok) return response;
   const body = await response.text();
   if (isTransientMetaError(response.status, body)) {
@@ -189,6 +188,17 @@ const postGraphMessage = conditionalRetry(
   }
   throw new Error(body);
 });
+
+const postGraphMessage = (
+  accessToken: string,
+  fromNumberId: string,
+  payload: Record<string, unknown>,
+): Promise<Response> =>
+  fetchGraphWithRetry(graphUrl(fromNumberId, "messages"), () => ({
+    method: "POST",
+    body: JSON.stringify(payload),
+    headers: makeHeaders(accessToken),
+  }));
 
 export const maxWhatsappTextLength = 4096;
 export const maxWhatsappInteractiveTextLength = 1024;
@@ -642,19 +652,20 @@ const uploadImageData = async (
   payload: ImageDataPayload,
 ): Promise<string> => {
   const { blob, filename, mimeType } = extractImageData(payload);
-  const form = new FormData();
-  form.append("messaging_product", "whatsapp");
-  form.append("type", mimeType);
-  form.append("file", blob, filename);
-  const response = await httpFetch(
-    `https://graph.facebook.com/${apiVersion}/${fromNumberId}/media`,
-    {
-      method: "POST",
-      body: form,
-      headers: { "Authorization": `Bearer ${accessToken}` },
+  const response = await fetchGraphWithRetry(
+    graphUrl(fromNumberId, "media"),
+    () => {
+      const form = new FormData();
+      form.append("messaging_product", "whatsapp");
+      form.append("type", mimeType);
+      form.append("file", blob, filename);
+      return {
+        method: "POST",
+        body: form,
+        headers: { "Authorization": `Bearer ${accessToken}` },
+      };
     },
   );
-  if (!response.ok) throw new Error(await response.text());
   const { id }: { id: string } = await response.json();
   return id;
 };

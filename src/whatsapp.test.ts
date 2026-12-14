@@ -12,6 +12,7 @@ import {
   extractButtonsTag,
   extractContactsTag,
   formatButtonsFallback,
+  isTransientMetaError,
   sendWhatsappContact,
   sendWhatsappImage,
   sendWhatsappInteractiveButtons,
@@ -85,6 +86,72 @@ Deno.test("sendWhatsappMessage does not retry non-transient errors", async () =>
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+Deno.test("sendImage retries transient Meta errors during media upload", async () => {
+  const pixelBase64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAAWgmWQ0AAAAASUVORK5CYII=";
+  let uploadAttempts = 0;
+  let messageAttempts = 0;
+  const fakeFetch: typeof fetch = (input, init) => {
+    const url = input.toString();
+    if (url.endsWith("/media")) {
+      uploadAttempts++;
+      assertEquals(init?.body instanceof FormData, true);
+      return Promise.resolve(
+        uploadAttempts < 3
+          ? transientMetaErrorResponse()
+          : new Response(JSON.stringify({ id: "retried-media-id" }), {
+            status: 200,
+          }),
+      );
+    }
+    messageAttempts++;
+    return Promise.resolve(okMessageResponse("retried-image-msg-id"));
+  };
+
+  await injectHttpFetch(() => fakeFetch)(async () => {
+    const id = await sendWhatsappImage("token", "from-id")("444")({
+      data: `data:image/png;base64,${pixelBase64}`,
+      filename: "pixel.png",
+    });
+    assertEquals(id, "retried-image-msg-id");
+    assertEquals(uploadAttempts, 3);
+    assertEquals(messageAttempts, 1);
+  })();
+});
+
+Deno.test("sendImage does not retry non-transient errors during media upload", async () => {
+  const pixelBase64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAAWgmWQ0AAAAASUVORK5CYII=";
+  let uploadAttempts = 0;
+  const fakeFetch: typeof fetch = () => {
+    uploadAttempts++;
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({ error: { message: "bad media", code: 100 } }),
+        { status: 400 },
+      ),
+    );
+  };
+
+  await injectHttpFetch(() => fakeFetch)(async () => {
+    await assertRejects(() =>
+      sendWhatsappImage("token", "from-id")("444")({
+        data: `data:image/png;base64,${pixelBase64}`,
+        filename: "pixel.png",
+      })
+    );
+    assertEquals(uploadAttempts, 1);
+  })();
+});
+
+Deno.test("isTransientMetaError matches 5xx and code 131000 with or without spaces", () => {
+  assertEquals(isTransientMetaError(500, "internal error"), true);
+  assertEquals(isTransientMetaError(400, '{"error":{"code":131000}}'), true);
+  assertEquals(isTransientMetaError(400, '{"error":{"code": 131000}}'), true);
+  assertEquals(isTransientMetaError(400, '{"error":{"code":1310001}}'), false);
+  assertEquals(isTransientMetaError(400, '{"error":{"code":100}}'), false);
 });
 
 Deno.test("sendImage sends link payload with formatted caption", async () => {
